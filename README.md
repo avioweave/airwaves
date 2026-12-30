@@ -1,5 +1,8 @@
 # AvioWeave Airwaves
 
+<img src="icon.svg" width="72" height="72" alt="icon" align="right">
+
+
 Music radio stations for the sim — the "what's playing" layer, separate from
 [Radio Chatter](https://github.com/avioweave/radio-chatter) (air traffic voice) and
 [Weather](https://github.com/avioweave/weather) (weather broadcasts). Part of the
