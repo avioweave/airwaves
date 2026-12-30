@@ -5,8 +5,6 @@ Music radio stations for the sim — the "what's playing" layer, separate from
 [Weather](https://github.com/avioweave/weather) (weather broadcasts). Part of the
 [AvioWeave](https://github.com/avioweave) family.
 
-> **Working codename — not yet confirmed by Lewis.**
-
 ## Vision
 First station concepts: an 80s hits station, a hold/lounge-jazz station, and an aerobics/workout station —
 each with a distinct look-and-feel and music that actually fits the format.
