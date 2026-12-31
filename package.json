@@ -1,0 +1,34 @@
+{
+  "name": "@avioweave/airwaves",
+  "version": "0.1.0",
+  "description": "AvioWeave Airwaves. Music radio stations for the sim: station formats, phrase-aware playback (intro/verse/hook/outro), and DJ voice-over ducking. Demo audio is synthesized placeholder tone/noise only — no third-party samples. Part of the AvioWeave family.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser.mjs"
+  },
+  "keywords": [
+    "avioweave",
+    "flight-simulator",
+    "radio",
+    "web-audio",
+    "music",
+    "sim-audio"
+  ],
+  "author": "Lewis Moten",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/avioweave/airwaves.git"
+  },
+  "homepage": "https://avioweave.github.io/airwaves/"
+}
