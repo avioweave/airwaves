@@ -47,3 +47,24 @@ See the [README](README.md#development) for local and live commands.
 
 Headless sample measurements establish signal and timing in Chromium. They do
 not establish speaker quality, genre authenticity or licensing.
+
+## Cross-repo audit addendum (sounds / sound-forge / airwaves, 2027-01-01)
+
+Re-verified live: `npm test` (24/24) and `npm run test:browser` (against both `localhost` and
+the live Pages URL) pass cleanly, real audio plays, frequency visualizer animates, Station ID
+ducks correctly, zero console errors.
+
+**Overlap:** this repo's `src/synth.js` contains no oscillator/waveform math at all — it's pure
+phrase-timing/scheduling math (beats-per-bar, deterministic note sequencing, phrase gain hints).
+Actual oscillator node creation happens ad hoc in `docs/demo.js`. This means airwaves does *not*
+duplicate `avioweave/sounds`' `engine.js` (which builds live oscillator/filter/noise node graphs)
+at the scheduling-math level — the two repos solve visibly different problems (discrete effects +
+looping ambiance vs. beat-synced phrase scheduling). `avioweave/sounds/AMBIENT-ROADMAP.md`
+explicitly checked this repo before building its ambient soundscape mixer and reached the same
+conclusion. See `avioweave/sounds/AUDIT.md` for the one cross-repo decision point (a possible
+shared waveform/envelope-math package) that would affect this repo's `docs/demo.js` oscillator
+code if Lewis wants it pursued later.
+
+**Consumer adoption:** not applicable the way it is for `sounds`' ambient mixer — airwaves is
+itself the consumer-facing "station" feature, not a library other repos import. Checked anyway:
+none of `parks`/`emergency-services`/`carnival` reference `@avioweave/airwaves`.
