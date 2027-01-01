@@ -15,6 +15,9 @@ test('docs/ exists with the Pages demo entrypoints', () => {
 
 test('index.html loads demo.js and never references a real audio file', () => {
   const html = fs.readFileSync(path.join(repoRoot, 'docs/index.html'), 'utf8');
+  assert.match(html, /href="\.\/icon\.svg"/);
+  assert.equal(fs.readFileSync(path.join(repoRoot, 'docs/icon.svg'), 'utf8'),
+    fs.readFileSync(path.join(repoRoot, 'icon.svg'), 'utf8'));
   assert.match(html, /src="\.\/demo\.js"/);
   assert.doesNotMatch(html, /\.(mp3|wav|ogg|m4a|flac)/i, 'no sampled audio file should ever be referenced');
 });

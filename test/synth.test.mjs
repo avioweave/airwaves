@@ -4,6 +4,7 @@ import { STATIONS, getStation } from '../src/stations.js';
 import {
   secondsPerBeat,
   buildPhrasePlan,
+  buildLoopNotes,
   totalDurationSeconds,
   noteSequence,
   phraseGainHint,
@@ -57,4 +58,41 @@ test('phraseGainHint brightens hooks over intro/outro', () => {
   assert.ok(phraseGainHint('hook') > phraseGainHint('verse'));
   assert.ok(phraseGainHint('verse') > phraseGainHint('intro'));
   assert.equal(phraseGainHint('outro'), phraseGainHint('intro'));
+});
+
+test('loop notes are ordered, deterministic and bounded by their station loop', () => {
+  for (const station of STATIONS) {
+    const notes = buildLoopNotes(station);
+    const length = totalDurationSeconds(station);
+    assert.deepEqual(notes, buildLoopNotes(station));
+    assert.equal(notes[0].startSeconds, 0);
+    for (const [index, note] of notes.entries()) {
+      if (index) assert.ok(notes[index - 1].startSeconds <= note.startSeconds);
+      assert.ok(note.durationSeconds > 0 && note.startSeconds + note.durationSeconds <= length);
+      assert.ok(note.frequency > 0 && note.peak > 0 && note.peak < 1);
+    }
+  }
+});
+
+test('stations have distinct rhythms even after removing pitch and tempo', () => {
+  const rhythms = STATIONS.map(station => {
+    const beat = secondsPerBeat(station.bpm);
+    const notes = buildLoopNotes(station).filter(n => n.startSeconds < 4 * beat);
+    assert.ok(notes.some(n => n.waveform === 'triangle'), 'bass');
+    assert.ok(notes.some(n => n.waveform === station.waveform), 'lead');
+    return notes.map(n => (n.startSeconds / beat).toFixed(3)).join(',');
+  });
+  assert.equal(new Set(rhythms).size, STATIONS.length);
+});
+
+test('octave accents are confined to hooks', () => {
+  for (const station of STATIONS) {
+    const notes = buildLoopNotes(station);
+    for (const phrase of buildPhrasePlan(station)) {
+      const doubled = notes.some(n => n.startSeconds >= phrase.startSeconds &&
+        n.startSeconds < phrase.startSeconds + phrase.durationSeconds - 1e-8 &&
+        n.frequency > Math.max(...station.scale));
+      assert.equal(doubled, phrase.type === 'hook');
+    }
+  }
 });

@@ -1,11 +1,18 @@
-/* Mirrored from ../../src/synth.js — see test/public-files.test.mjs. */
+// Pure scheduling/melody math shared by the Node library and the browser
+// demo. Nothing here touches AudioContext so it can run (and be tested) in
+// plain Node; the browser demo feeds these numbers to real oscillator nodes.
 
 import { BEATS_PER_BAR } from './stations.js';
 
+/** Seconds per beat for a given tempo. */
 export function secondsPerBeat(bpm) {
   return 60 / bpm;
 }
 
+/**
+ * Expand a station's phrase list (intro/verse/hook/outro, each N bars) into
+ * an absolute timeline: start time, duration, and beat count per phrase.
+ */
 export function buildPhrasePlan(station) {
   const spb = secondsPerBeat(station.bpm);
   let startBeat = 0;
@@ -25,6 +32,7 @@ export function buildPhrasePlan(station) {
   return plan;
 }
 
+/** Total length of a station's loop, in seconds. */
 export function totalDurationSeconds(station) {
   const plan = buildPhrasePlan(station);
   if (plan.length === 0) return 0;
@@ -32,6 +40,7 @@ export function totalDurationSeconds(station) {
   return last.startSeconds + last.durationSeconds;
 }
 
+/** Small deterministic LCG so a (station, phraseIndex) always melodizes the same way. */
 function lcg(seed) {
   let state = seed >>> 0;
   return () => {
@@ -49,6 +58,11 @@ function seedFor(stationId, phraseIndex) {
   return h >>> 0;
 }
 
+/**
+ * Deterministic one-note-per-beat melody for a phrase, picked from the
+ * station's scale. Same station + phrase index always yields the same notes
+ * (handy for tests and for a stable-feeling demo loop).
+ */
 export function noteSequence(station, phraseIndex) {
   const plan = buildPhrasePlan(station);
   const phrase = plan[phraseIndex];
@@ -62,6 +76,7 @@ export function noteSequence(station, phraseIndex) {
   return notes;
 }
 
+/** Relative level for each phrase. */
 export function phraseGainHint(type) {
   switch (type) {
     case 'hook':
@@ -72,4 +87,34 @@ export function phraseGainHint(type) {
     default:
       return 0.82;
   }
+}
+
+/** Arrange one loop in audio-clock seconds. Leave the seeded melody API intact. */
+export function buildLoopNotes(station) {
+  const beat = secondsPerBeat(station.bpm);
+  const notes = [];
+  buildPhrasePlan(station).forEach((phrase, index) => {
+    const melody = noteSequence(station, index);
+    const level = phraseGainHint(phrase.type);
+    for (let bar = 0; bar < phrase.bars; bar++) {
+      const first = bar * BEATS_PER_BAR;
+      function add(offset, length, frequency, waveform, gain) {
+        notes.push({
+          startSeconds: (phrase.startBeat + first + offset) * beat,
+          durationSeconds: length * beat,
+          frequency, waveform, peak: gain * level,
+        });
+      }
+      for (const [offset, length] of station.lead) {
+        const frequency = melody[first + Math.floor(offset)];
+        add(offset, length, frequency, station.waveform, 0.14);
+        if (phrase.type === 'hook') add(offset, length, frequency * 2, 'sine', 0.045);
+      }
+      const root = station.roots[bar % station.roots.length];
+      for (const [offset, length] of station.bass) {
+        add(offset, length, station.scale[root] / 4, 'triangle', 0.12);
+      }
+    }
+  });
+  return notes.sort((a, b) => a.startSeconds - b.startSeconds);
 }

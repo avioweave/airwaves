@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AvioWeave Airwaves — station demo</title>
-<link rel="icon" href="../icon.svg" type="image/svg+xml" />
+<link rel="icon" href="./icon.svg" type="image/svg+xml" />
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -80,11 +80,33 @@
     cursor: pointer;
     font-size: 0.9rem;
   }
+  .transport button:disabled { opacity: 0.55; cursor: default; }
+  #playBtn { min-width: 102px; }
   .transport button:hover { background: #1c3c5c; }
-  .transport button.duck { background: #4a2416; border-color: #7f4927; margin-left: auto; }
+  .transport button.duck { background: #4a2416; border-color: #7f4927; }
   .transport button.duck:hover { background: #5c2f1c; }
 
-  #now-phrase { font-size: 0.85rem; color: #9fb3cc; }
+  .timeline, .volume {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.85rem;
+    color: #bcd4ef;
+    font-variant-numeric: tabular-nums;
+  }
+  .timeline { margin-bottom: 14px; }
+  #now-phrase { min-width: 4em; text-transform: capitalize; color: var(--accent); }
+  input[type=range] { accent-color: var(--accent); margin: 0; cursor: pointer; }
+  #seek { flex: 1; min-width: 0; }
+  .volume { margin-left: auto; }
+  #volume { width: 100px; }
+  #level { min-width: 3em; text-align: right; }
+  @media (max-width: 640px) {
+    .volume { width: 100%; }
+    #volume { flex: 1; }
+    .transport button { flex: 1 0 auto; padding: 8px; }
+    #playBtn { min-width: 82px; }
+  }
 
   .log {
     font-size: 0.78rem;
@@ -96,35 +118,43 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .log div { padding: 1px 0; }
-  footer { margin-top: 18px; font-size: 0.75rem; color: #5d7290; max-width: 720px; text-align: center; }
+  footer { margin-top: 18px; font-size: 0.75rem; color: #91a5be; max-width: 720px; text-align: center; }
   footer a { color: #6fb6ff; }
 </style>
 </head>
 <body>
   <header>
     <h1>AvioWeave Airwaves</h1>
-    <p>Station-switchable, phrase-aware music demo for the sim's "what's playing" layer — three
-    formats, a live Web Audio visualizer, and a DJ station-ID that ducks the music bed instead of
-    just cutting it.</p>
+    <p>Choose a station and follow the loop from intro to outro. Station ID lowers the music
+    for a short sequence of tones, then brings it back up.</p>
   </header>
 
   <div class="notice">
-    <strong>Audio provenance:</strong> every sound here is generated live by the Web Audio API
-    (oscillators + filtered noise) with no sample playback at all. No third-party or unaudited
-    audio files are used or shipped in this repo. See
-    <a href="https://github.com/avioweave/airwaves#audio-provenance">README § Audio provenance</a>.
+    <strong>Synth demo.</strong> All sounds come from Web Audio oscillators.
+    There are no recorded songs or DJ voices.
+    <a href="https://github.com/avioweave/airwaves#audio-provenance">Audio provenance</a>
   </div>
 
   <div class="panel">
     <div class="stations" id="stations"></div>
 
-    <canvas id="viz" width="900" height="140"></canvas>
+    <canvas id="viz" width="900" height="140" aria-label="Live frequency spectrum"></canvas>
+
+    <div class="timeline">
+      <span id="now-phrase">—</span>
+      <span id="elapsed">0:00</span>
+      <input id="seek" type="range" aria-label="Seek in loop" min="0" step="0.01" value="0" />
+      <span id="duration"></span>
+    </div>
 
     <div class="transport">
       <button id="playBtn" type="button">▶ Play</button>
       <button id="stopBtn" type="button">■ Stop</button>
-      <span id="now-phrase">—</span>
-      <button class="duck" id="duckBtn" type="button">🎙 Station ID (duck)</button>
+      <button class="duck" id="duckBtn" type="button" disabled>Station ID</button>
+      <label class="volume">Volume
+        <input id="volume" type="range" min="0" max="100" value="80" />
+        <span id="level" aria-hidden="true">80%</span>
+      </label>
     </div>
 
     <div class="log" id="log"></div>

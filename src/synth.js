@@ -76,7 +76,7 @@ export function noteSequence(station, phraseIndex) {
   return notes;
 }
 
-/** Frequency multiplier that nudges the hook phrase brighter than verses. */
+/** Relative level for each phrase. */
 export function phraseGainHint(type) {
   switch (type) {
     case 'hook':
@@ -87,4 +87,34 @@ export function phraseGainHint(type) {
     default:
       return 0.82;
   }
+}
+
+/** Arrange one loop in audio-clock seconds. Leave the seeded melody API intact. */
+export function buildLoopNotes(station) {
+  const beat = secondsPerBeat(station.bpm);
+  const notes = [];
+  buildPhrasePlan(station).forEach((phrase, index) => {
+    const melody = noteSequence(station, index);
+    const level = phraseGainHint(phrase.type);
+    for (let bar = 0; bar < phrase.bars; bar++) {
+      const first = bar * BEATS_PER_BAR;
+      function add(offset, length, frequency, waveform, gain) {
+        notes.push({
+          startSeconds: (phrase.startBeat + first + offset) * beat,
+          durationSeconds: length * beat,
+          frequency, waveform, peak: gain * level,
+        });
+      }
+      for (const [offset, length] of station.lead) {
+        const frequency = melody[first + Math.floor(offset)];
+        add(offset, length, frequency, station.waveform, 0.14);
+        if (phrase.type === 'hook') add(offset, length, frequency * 2, 'sine', 0.045);
+      }
+      const root = station.roots[bar % station.roots.length];
+      for (const [offset, length] of station.bass) {
+        add(offset, length, station.scale[root] / 4, 'triangle', 0.12);
+      }
+    }
+  });
+  return notes.sort((a, b) => a.startSeconds - b.startSeconds);
 }

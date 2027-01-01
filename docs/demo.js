@@ -1,40 +1,34 @@
-// AvioWeave Airwaves — browser demo.
-// Everything audible here is synthesized live via Web Audio oscillators and
-// filtered noise. No audio files are loaded or shipped (see README
-// "Audio provenance"). This is a placeholder sound layer standing in for the
-// real licensed music the README says is still needed before anything real
-// ships.
-
+// Synthesized demo only. See README "Audio provenance".
 import { STATIONS, getStation } from './vendor/stations.js';
-import { buildPhrasePlan, noteSequence, phraseGainHint, secondsPerBeat } from './vendor/synth.js';
+import { buildLoopNotes, buildPhrasePlan, totalDurationSeconds } from './vendor/synth.js';
 import { duckGainAt } from './vendor/ducking.js';
 
 const stationsEl = document.getElementById('stations');
 const playBtn = document.getElementById('playBtn');
 const stopBtn = document.getElementById('stopBtn');
 const duckBtn = document.getElementById('duckBtn');
+const seek = document.getElementById('seek');
+const elapsed = document.getElementById('elapsed');
+const durationEl = document.getElementById('duration');
+const volume = document.getElementById('volume');
+const level = document.getElementById('level');
 const nowPhraseEl = document.getElementById('now-phrase');
 const logEl = document.getElementById('log');
 const canvas = document.getElementById('viz');
 const ctx2d = canvas.getContext('2d');
 
-let audioCtx = null;
-let masterGain = null; // music bed gain (this is what gets ducked)
-let voiceGain = null; // DJ voice-over bed, not ducked
-let analyser = null;
-let currentStationId = STATIONS[0].id;
+let audioCtx, filter, music, output, analyser, spectrum;
+const sources = new Set();
+let station, plan, notes, length;
 let playing = false;
-let schedulerTimer = null;
-let vizTimer = null;
-let nextNoteTime = 0;
-let noteQueue = []; // flattened {freq, dur, phraseType, phraseIndex}
-let queuePos = 0;
-let currentDuck = null; // {duckStart, duckDuration, floor, rampTime}
+let position = 0; // seconds within the loop at the last transport change
+let startedAt, loopStart, nextNote;
+let timer, frameId;
+let idEndsAt = 0;
 
 function log(msg) {
   const line = document.createElement('div');
-  const t = new Date().toLocaleTimeString();
-  line.textContent = `[${t}] ${msg}`;
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
   logEl.prepend(line);
   while (logEl.childElementCount > 40) logEl.lastChild.remove();
 }
@@ -42,215 +36,233 @@ function log(msg) {
 function ensureAudio() {
   if (audioCtx) return;
   audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  masterGain = audioCtx.createGain();
-  masterGain.gain.value = 1;
-  voiceGain = audioCtx.createGain();
-  voiceGain.gain.value = 0; // silent until a station ID plays
+  music = audioCtx.createGain();
+  output = audioCtx.createGain();
+  output.gain.value = volume.valueAsNumber / 100;
   analyser = audioCtx.createAnalyser();
-  analyser.fftSize = 1024;
-  masterGain.connect(analyser);
-  voiceGain.connect(analyser);
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0.72;
+  spectrum = new Uint8Array(analyser.frequencyBinCount);
+  music.connect(output);
+  output.connect(analyser);
   analyser.connect(audioCtx.destination);
 }
 
-function flattenStationNotes(station) {
-  const plan = buildPhrasePlan(station);
-  const notes = [];
-  plan.forEach((phrase, phraseIndex) => {
-    const freqs = noteSequence(station, phraseIndex);
-    const beatDur = secondsPerBeat(station.bpm);
-    for (const freq of freqs) {
-      notes.push({ freq, dur: beatDur, phraseType: phrase.type, phraseIndex });
-    }
-  });
-  return notes;
+function clock(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 }
 
-function renderStationButtons() {
-  stationsEl.innerHTML = '';
-  for (const s of STATIONS) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'station-btn' + (s.id === currentStationId ? ' active' : '');
-    btn.style.setProperty('--accent', s.color);
-    const strong = document.createElement('strong');
-    strong.textContent = s.name;
-    const small = document.createElement('small');
-    small.textContent = `${s.format} · ${s.bpm} bpm`;
-    btn.append(strong, small);
-    btn.addEventListener('click', () => selectStation(s.id));
-    stationsEl.appendChild(btn);
+function currentPosition() {
+  if (!playing) return position;
+  return (position + Math.max(0, audioCtx.currentTime - startedAt)) % length;
+}
+
+function updateProgress() {
+  const time = currentPosition();
+  seek.value = time;
+  const phrase = plan.findLast(p => p.startSeconds <= time);
+  const label = playing || time > 0 ? phrase.type : '—';
+  const timestamp = clock(time);
+  if (elapsed.textContent !== timestamp || nowPhraseEl.textContent !== label) {
+    nowPhraseEl.textContent = label;
+    elapsed.textContent = timestamp;
   }
+  const valueText = `${timestamp} of ${durationEl.textContent}, ${phrase.type}`;
+  if (seek.getAttribute('aria-valuetext') !== valueText) seek.setAttribute('aria-valuetext', valueText);
+  const disabled = !playing || audioCtx.currentTime < idEndsAt;
+  if (duckBtn.disabled !== disabled) duckBtn.disabled = disabled;
 }
 
 function selectStation(id) {
-  currentStationId = id;
-  renderStationButtons();
-  if (playing) {
-    stop();
-    start();
+  if (station?.id === id) return;
+  const resume = playing;
+  station = getStation(id);
+  silence();
+  plan = buildPhrasePlan(station);
+  notes = buildLoopNotes(station);
+  length = totalDurationSeconds(station);
+  position = 0;
+  seek.max = length;
+  durationEl.textContent = clock(length);
+  document.documentElement.style.setProperty('--accent', station.color);
+  for (const btn of stationsEl.children) {
+    const active = btn.dataset.id === id;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active);
   }
-  log(`Tuned to ${getStation(id).name} (${getStation(id).format})`);
+  updateProgress();
+  if (resume) start();
+  log(`Tuned to ${station.name} (${station.format})`);
 }
 
-function playNote(note, startTime) {
-  const station = getStation(currentStationId);
+function tone(waveform, frequency, peak, start, end, destination) {
   const osc = audioCtx.createOscillator();
-  osc.type = station.waveform;
-  osc.frequency.value = note.freq;
-
-  const filter = audioCtx.createBiquadFilter();
-  filter.type = 'lowpass';
-  filter.frequency.value = station.filterHz;
-
+  osc.type = waveform;
+  osc.frequency.value = frequency;
   const gain = audioCtx.createGain();
-  const peak = 0.18 * phraseGainHint(note.phraseType);
-  gain.gain.setValueAtTime(0, startTime);
-  gain.gain.linearRampToValueAtTime(peak, startTime + 0.03);
-  gain.gain.linearRampToValueAtTime(0, startTime + note.dur * 0.95);
-
-  osc.connect(filter);
-  filter.connect(gain);
-  gain.connect(masterGain);
-
-  osc.start(startTime);
-  osc.stop(startTime + note.dur + 0.05);
+  gain.gain.setValueAtTime(0, start);
+  gain.gain.linearRampToValueAtTime(peak, start + Math.min(0.03, (end - start) / 3));
+  gain.gain.linearRampToValueAtTime(0, end);
+  osc.connect(gain);
+  gain.connect(destination);
+  sources.add(osc);
+  osc.onended = () => sources.delete(osc);
+  osc.start(start);
+  osc.stop(end);
 }
 
-function scheduleLoop() {
-  const lookahead = 0.3; // seconds
-  const station = getStation(currentStationId);
-  if (noteQueue.length === 0) {
-    noteQueue = flattenStationNotes(station);
-    queuePos = 0;
-    nextNoteTime = audioCtx.currentTime + 0.05;
+// Schedule ahead on the audio clock. The displayed playhead never reads this
+// cursor, which can already be in the next phrase or even the next loop.
+function schedule() {
+  const now = audioCtx.currentTime;
+  if (now >= loopStart + length) {
+    loopStart += Math.floor((now - loopStart) / length) * length;
+    nextNote = 0;
   }
-  while (nextNoteTime < audioCtx.currentTime + lookahead) {
-    const note = noteQueue[queuePos % noteQueue.length];
-    playNote(note, nextNoteTime);
-    if (queuePos % noteQueue.length === 0) {
-      const phrase = buildPhrasePlan(station)[note.phraseIndex];
-      nowPhraseEl.textContent = `Now playing: ${phrase ? phrase.type : note.phraseType}`;
+  while (loopStart + notes[nextNote].startSeconds < now + 0.35) {
+    const note = notes[nextNote++];
+    const onset = loopStart + note.startSeconds;
+    const end = onset + note.durationSeconds;
+    // Resume the remaining portion of a sounding note on a mid-beat seek.
+    const start = Math.max(onset, startedAt, now);
+    if (end > start) {
+      const remaining = (end - start) / note.durationSeconds;
+      tone(note.waveform, note.frequency, note.peak * remaining, start, end, filter);
     }
-    nextNoteTime += note.dur;
-    queuePos++;
+    if (nextNote === notes.length) {
+      nextNote = 0;
+      loopStart += length;
+    }
   }
 }
 
 function start() {
+  if (playing) return;
   ensureAudio();
   if (audioCtx.state === 'suspended') audioCtx.resume();
+  filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = station.filterHz;
+  filter.connect(music);
   playing = true;
-  noteQueue = [];
-  queuePos = 0;
-  schedulerTimer = setInterval(scheduleLoop, 80);
-  scheduleLoop();
-  if (!vizTimer) drawViz();
-  log(`Playing ${getStation(currentStationId).name}`);
+  startedAt = audioCtx.currentTime + 0.02;
+  loopStart = startedAt - position;
+  nextNote = 0;
+  playBtn.textContent = 'Ⅱ Pause';
+  schedule();
+  timer = setInterval(schedule, 80);
+  drawViz();
+}
+
+function silence() {
+  playing = false;
+  clearInterval(timer);
+  cancelAnimationFrame(frameId);
+  for (const osc of sources) osc.stop();
+  sources.clear();
+  filter?.disconnect();
+  if (music) {
+    music.gain.cancelScheduledValues(0);
+    music.gain.value = 1;
+  }
+  idEndsAt = 0;
+  playBtn.textContent = '▶ Play';
+  ctx2d.clearRect(0, 0, canvas.width, canvas.height);
 }
 
 function stop() {
-  playing = false;
-  if (schedulerTimer) clearInterval(schedulerTimer);
-  schedulerTimer = null;
-  noteQueue = [];
-  nowPhraseEl.textContent = '—';
+  silence();
+  position = 0;
+  updateProgress();
   log('Stopped');
 }
 
-function scheduleDuckGain(duckStart, duckDuration, floor, rampTime) {
-  masterGain.gain.cancelScheduledValues(duckStart - 0.001);
-  masterGain.gain.setValueAtTime(duckGainAt(duckStart, duckStart, duckDuration, floor, rampTime), duckStart);
-  masterGain.gain.linearRampToValueAtTime(floor, duckStart + rampTime);
-  masterGain.gain.setValueAtTime(floor, duckStart + duckDuration - rampTime);
-  masterGain.gain.linearRampToValueAtTime(1, duckStart + duckDuration);
-}
-
 function playStationId() {
-  ensureAudio();
-  if (audioCtx.state === 'suspended') audioCtx.resume();
-  const now = audioCtx.currentTime;
-  const duckStart = now + 0.05;
-  const duckDuration = 2.2;
+  if (!playing || duckBtn.disabled) return;
+  const start = audioCtx.currentTime;
+  const duration = 2.2;
+  const ramp = 0.3;
   const floor = 0.12;
-  const rampTime = 0.3;
-
-  if (playing) scheduleDuckGain(duckStart, duckDuration, floor, rampTime);
-  currentDuck = { duckStart, duckDuration, floor, rampTime };
-
-  // Placeholder "voice-over": a short synthesized blip sequence standing in
-  // for a real DJ clip — explicitly a synthesized tone, not speech.
-  voiceGain.gain.cancelScheduledValues(now);
-  voiceGain.gain.setValueAtTime(0, now);
-  voiceGain.gain.linearRampToValueAtTime(0.22, duckStart + rampTime);
-  voiceGain.gain.setValueAtTime(0.22, duckStart + duckDuration - rampTime);
-  voiceGain.gain.linearRampToValueAtTime(0, duckStart + duckDuration);
-
-  const blipFreqs = [660, 880, 990, 1320, 990, 880];
-  let t = duckStart + rampTime + 0.05;
-  const blipDur = (duckDuration - 2 * rampTime - 0.1) / blipFreqs.length;
-  for (const f of blipFreqs) {
-    const osc = audioCtx.createOscillator();
-    osc.type = 'square';
-    osc.frequency.value = f;
-    const g = audioCtx.createGain();
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(1, t + blipDur * 0.2);
-    g.gain.linearRampToValueAtTime(0, t + blipDur * 0.9);
-    osc.connect(g);
-    g.connect(voiceGain);
-    osc.start(t);
-    osc.stop(t + blipDur);
-    t += blipDur;
+  idEndsAt = start + duration;
+  duckBtn.disabled = true;
+  const gain = music.gain;
+  gain.setValueAtTime(1, start);
+  for (const time of [start + ramp, idEndsAt - ramp, idEndsAt]) {
+    gain.linearRampToValueAtTime(duckGainAt(time, start, duration, floor, ramp), time);
   }
 
-  log(`Station ID (${getStation(currentStationId).name}) — ducking music to ${Math.round(floor * 100)}%`);
+  // Route the ID around the duck, through the same user volume control.
+  const blips = [660, 880, 990, 1320, 990, 880];
+  const step = (duration - 2 * ramp) / blips.length;
+  blips.forEach((frequency, i) => {
+    const t = start + ramp + i * step;
+    tone('square', frequency, 0.12, t, t + step * 0.9, output);
+  });
+  log(`Station ID (${station.name}) — music at ${Math.round(floor * 100)}%`);
 }
 
 function drawViz() {
-  const w = canvas.width;
-  const h = canvas.height;
-  let data = null;
-
-  function frame() {
-    vizTimer = requestAnimationFrame(frame);
-    ctx2d.clearRect(0, 0, w, h);
-    ctx2d.fillStyle = '#05090f';
-    ctx2d.fillRect(0, 0, w, h);
-    if (!analyser || !playing) return;
-    if (!data || data.length !== analyser.frequencyBinCount) {
-      data = new Uint8Array(analyser.frequencyBinCount);
-    }
-    analyser.getByteFrequencyData(data);
-    const bars = 64;
-    const step = Math.floor(data.length / bars);
-    const barW = w / bars;
-    ctx2d.fillStyle = getStation(currentStationId).color;
-    for (let i = 0; i < bars; i++) {
-      const v = data[i * step] / 255;
-      const barH = v * h;
-      ctx2d.fillRect(i * barW, h - barH, barW - 2, barH);
-    }
+  updateProgress();
+  analyser.getByteFrequencyData(spectrum);
+  const bars = 64;
+  const width = canvas.width / bars;
+  ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+  ctx2d.fillStyle = station.color;
+  // Cover every FFT bin. Narrow bands at the bass end keep low notes visible.
+  let bin = 0;
+  for (let i = 1; i <= bars; i++) {
+    const end = i + Math.round((spectrum.length - bars) * (i / bars) ** 2);
+    let peak = 0;
+    while (bin < end) peak = Math.max(peak, spectrum[bin++]);
+    const height = canvas.height * peak / 255;
+    ctx2d.fillRect((i - 1) * width, canvas.height - height, width - 2, height);
   }
-  frame();
+  frameId = requestAnimationFrame(drawViz);
 }
 
 playBtn.addEventListener('click', () => {
-  if (!playing) start();
+  if (playing) {
+    position = currentPosition();
+    silence();
+    updateProgress();
+    log('Paused');
+  } else {
+    start();
+    log(`Playing ${station.name}`);
+  }
 });
 stopBtn.addEventListener('click', stop);
 duckBtn.addEventListener('click', playStationId);
+seek.addEventListener('input', () => {
+  const resume = playing;
+  silence();
+  position = seek.valueAsNumber;
+  if (resume) start();
+  else updateProgress();
+});
+volume.addEventListener('input', () => {
+  level.textContent = volume.value + '%';
+  if (output) output.gain.setTargetAtTime(volume.valueAsNumber / 100, audioCtx.currentTime, 0.01);
+});
 
-renderStationButtons();
-drawViz();
+for (const s of STATIONS) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.dataset.id = s.id;
+  btn.className = 'station-btn';
+  const strong = document.createElement('strong');
+  strong.textContent = s.name;
+  const small = document.createElement('small');
+  small.textContent = `${s.format} · ${s.bpm} bpm`;
+  btn.append(strong, small);
+  btn.addEventListener('click', () => selectStation(s.id));
+  stationsEl.appendChild(btn);
+}
+selectStation(STATIONS[0].id);
 
-// Expose a tiny hook for the headless browser test (test/browser.mjs).
 window.__airwavesDemo = {
   isPlaying: () => playing,
-  getStationId: () => currentStationId,
+  getStationId: () => station.id,
   getAudioState: () => (audioCtx ? audioCtx.state : 'none'),
-  start,
-  stop,
-  selectStation,
-  playStationId,
+  start, stop, selectStation, playStationId,
 };

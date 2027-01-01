@@ -1,144 +1,170 @@
-// Headless browser smoke test for the Airwaves demo (docs/index.html).
-// Web Audio is mocked (jsdom/Chromium headless has no real audio hardware)
-// but we still exercise the real demo.js: station switching, play/stop,
-// the visualizer draw loop, and the DJ station-ID duck mechanic.
-//
-//   node test/browser.mjs http://127.0.0.1:PORT/ [screenshot-dir]
-//
-// Needs the playwright package (NODE_PATH may point at another checkout's
-// node_modules, same pattern as avioweave-radio-chatter).
-import { createRequire } from 'node:module';
+// npm run test:browser -- [URL] [screenshot-dir]
+import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
+import { chromium } from 'playwright';
+import { STATIONS, totalDurationSeconds } from '../src/index.js';
 
-const require = createRequire(import.meta.url);
-const { chromium } = require('playwright');
-
-const base = process.argv[2] || 'http://127.0.0.1:8000/';
-const shots = process.argv[3] || '';
+const base = process.argv[2] || 'https://avioweave.github.io/airwaves/';
+const shots = process.argv[3];
 if (shots) mkdirSync(shots, { recursive: true });
 
-let passed = 0;
-let failed = 0;
-function check(name, cond, extra = '') {
-  if (cond) {
-    passed++;
-    console.log('ok   ' + name);
-  } else {
-    failed++;
-    console.log('FAIL ' + name + (extra ? ' :: ' + extra : ''));
-  }
-}
-
-// Minimal Web Audio mock: records what the demo tries to do without real audio hardware.
-const MOCKS = `
-(() => {
-  window.__audio = { oscillators: 0, gainNodes: 0, started: 0, ctxCreated: 0 };
-  class Param {
-    constructor(v = 0) { this.value = v; this._events = []; }
-    setValueAtTime(v) { this.value = v; this._events.push(['set', v]); }
-    linearRampToValueAtTime(v) { this.value = v; this._events.push(['ramp', v]); }
-    cancelScheduledValues() { this._events.push(['cancel']); }
-  }
-  class Node { connect() { return this; } disconnect() {} }
-  class FakeCtx {
-    constructor() { window.__audio.ctxCreated++; this.state = 'running'; this.sampleRate = 48000; this.destination = new Node(); }
-    get currentTime() { return performance.now() / 1000; }
-    resume() { this.state = 'running'; return Promise.resolve(); }
-    createGain() { window.__audio.gainNodes++; const n = new Node(); n.gain = new Param(1); return n; }
-    createBiquadFilter() { const n = new Node(); n.frequency = new Param(); n.type = 'lowpass'; return n; }
-    createAnalyser() {
-      const n = new Node();
-      n.fftSize = 1024; n.frequencyBinCount = 512;
-      n.getByteFrequencyData = (arr) => { for (let i = 0; i < arr.length; i++) arr[i] = (i * 7) % 255; };
-      return n;
-    }
-    createOscillator() {
-      window.__audio.oscillators++;
-      const n = new Node();
-      n.frequency = new Param(440);
-      n.type = 'sine';
-      n.start = () => { window.__audio.started++; };
-      n.stop = () => {};
-      return n;
-    }
-  }
-  window.AudioContext = FakeCtx;
-  window.webkitAudioContext = FakeCtx;
-})();`;
-
-async function main() {
-  const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: 'chromium' });
+try {
+  console.log(`Chromium ${browser.version()} — ${base}`);
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
-  page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
-  page.on('console', (m) => { if (m.type() === 'error') console.log('CONSOLE ERROR', m.text()); });
-
-  await page.addInitScript(MOCKS);
-  await page.goto(base, { waitUntil: 'load' });
-
-  check('demo hook exists', await page.evaluate(() => typeof window.__airwavesDemo === 'object'));
-
-  const stationButtons = await page.$$('.station-btn');
-  check('three station buttons rendered', stationButtons.length === 3, `got ${stationButtons.length}`);
-
-  const initialStation = await page.evaluate(() => window.__airwavesDemo.getStationId());
-  check('default station is set', typeof initialStation === 'string' && initialStation.length > 0);
-
-  // Switch station via the real UI click, not the hook, to exercise the click handler.
-  await stationButtons[2].click();
-  const afterClickStation = await page.evaluate(() => window.__airwavesDemo.getStationId());
-  check('clicking a station button tunes to it', afterClickStation !== initialStation);
-
-  await page.click('#playBtn');
-  await page.waitForTimeout(400);
-  const playingState = await page.evaluate(() => ({
-    isPlaying: window.__airwavesDemo.isPlaying(),
-    audioState: window.__airwavesDemo.getAudioState(),
-    oscillators: window.__audio.oscillators,
-  }));
-  check('play button starts playback', playingState.isPlaying === true);
-  check('audio context is running', playingState.audioState === 'running');
-  check('oscillators were scheduled (synthesis actually ran)', playingState.oscillators > 0, JSON.stringify(playingState));
-
-  // Visualizer: canvas should have drawn non-background pixels while playing.
-  await page.waitForTimeout(300);
-  const vizDrew = await page.evaluate(() => {
-    const canvas = document.getElementById('viz');
-    const ctx = canvas.getContext('2d');
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i] > 10 || data[i + 1] > 10 || data[i + 2] > 10) return true;
-    }
-    return false;
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('requestfailed', r => errors.push(`Failed request ${r.url()}`));
+  page.on('response', r => {
+    if (r.status() >= 400 || r.headers()['content-type']?.startsWith('audio/')) errors.push(r.url());
   });
-  check('visualizer canvas drew bars while playing', vizDrew);
+  page.on('request', r => {
+    if (r.resourceType() === 'media' || /\.(mp3|wav|ogg|m4a|flac|aac)(?:[?#]|$)/i.test(r.url())) errors.push(r.url());
+  });
 
+  // Observe the real Web Audio graph. No fake clock, oscillator or FFT data.
+  await page.addInitScript(() => {
+    window.activeSources = new Set();
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (destination, ...args) {
+      if (this instanceof OscillatorNode) {
+        activeSources.add(this);
+        this.addEventListener('ended', () => activeSources.delete(this));
+      }
+      if (destination instanceof AudioDestinationNode) window.meter = this;
+      if (this instanceof BiquadFilterNode) window.bed = destination.gain;
+      return connect.call(this, destination, ...args);
+    };
+    window.peak = () => {
+      const samples = new Float32Array(meter.fftSize);
+      meter.getFloatTimeDomainData(samples);
+      return Math.max(...samples.map(Math.abs));
+    };
+    window.bars = color => {
+      const canvas = document.querySelector('#viz');
+      const ctx = canvas.getContext('2d');
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let count = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (!pixels[i + 3]) continue;
+        const rgb = (pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2];
+        if (!color || rgb === parseInt(color.slice(1), 16)) count++;
+      }
+      return count;
+    };
+  });
+
+  const play = page.locator('#playBtn');
+  const seek = page.locator('#seek');
+  const volume = page.locator('#volume');
+  const id = page.locator('#duckBtn');
+  const phrase = page.locator('#now-phrase');
+  const stations = page.locator('.station-btn');
+  const audible = () => page.waitForFunction(() => meter.context.state === 'running' && peak() > 0.015);
+  async function silent() {
+    // Drain the analyser window, then sample over multiple scheduling ticks.
+    await page.waitForTimeout(160);
+    const maximum = await page.evaluate(async () => {
+      let max = 0;
+      for (let i = 0; i < 12; i++) {
+        max = Math.max(max, peak());
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      return max;
+    });
+    assert.ok(maximum < 0.0001, `expected silence, got peak ${maximum}`);
+  }
+
+  await page.goto(base, { waitUntil: 'networkidle' });
+  assert.deepEqual(errors, []);
+  assert.deepEqual(await stations.locator('strong').allTextContents(), STATIONS.map(s => s.name));
+  assert.equal(await page.locator('.active').getAttribute('data-id'), STATIONS[0].id);
+  assert.ok(await id.isDisabled());
+  await stations.nth(2).click();
+  assert.equal(await page.evaluate(() => window.__airwavesDemo.getAudioState()), 'none');
+  await play.click();
+  for (const index of [2, 1, 0]) {
+    const station = STATIONS[index];
+    await stations.nth(index).click();
+    assert.equal(await page.locator('[aria-pressed=true]').getAttribute('data-id'), station.id);
+    assert.equal(Number(await seek.getAttribute('max')), totalDurationSeconds(station));
+    await page.waitForTimeout(220);
+    await audible();
+    await page.waitForFunction(color => bars(color) > 300, station.color);
+    const before = await page.evaluate(color => bars(color), station.color);
+    await page.waitForFunction(({ color, before }) => bars(color) > 300 && bars(color) !== before,
+      { color: station.color, before });
+    console.log('ok   audio and changing spectrum — ' + station.name);
+  }
   if (shots) await page.screenshot({ path: `${shots}/playing.png` });
 
-  // Station ID / ducking.
-  const oscBefore = await page.evaluate(() => window.__audio.oscillators);
-  await page.click('#duckBtn');
-  await page.waitForTimeout(200);
-  const oscAfter = await page.evaluate(() => window.__audio.oscillators);
-  check('station-ID button schedules extra (voice-blip) oscillators', oscAfter > oscBefore, `${oscBefore} -> ${oscAfter}`);
+  await seek.fill('7.5');
+  assert.equal(await phrase.textContent(), 'intro');
+  await page.waitForFunction(() => document.querySelector('#now-phrase').textContent === 'verse');
+  assert.ok(Number(await seek.inputValue()) >= 8.13);
+  await play.click();
+  const paused = await seek.inputValue();
+  await silent();
+  assert.equal(await seek.inputValue(), paused);
+  assert.equal(await page.evaluate(() => bars()), 0);
+  assert.ok(await id.isDisabled());
+  await seek.fill('26');
+  assert.equal(await phrase.textContent(), 'hook');
+  await silent();
+  await play.click();
+  await audible();
+  await page.waitForFunction(() => document.querySelector('#seek').valueAsNumber > 26.1);
+  await seek.fill('80.75');
+  assert.equal(await phrase.textContent(), 'outro');
+  await page.waitForFunction(() => document.querySelector('#seek').valueAsNumber < 1);
+  assert.equal(await phrase.textContent(), 'intro');
+  await audible();
+  console.log('ok   play, pause, seek, resume, phrase transitions and loop wrap');
 
+  await id.click();
+  await page.waitForFunction(() => Math.abs(bed.value - 0.12) < 0.001);
+  await page.waitForFunction(() => peak() > 0.05); // ID above the ducked music
+  assert.ok(await id.isDisabled());
+  await volume.press('Home');
+  await silent();
+  await volume.press('End');
+  await audible();
+  await page.waitForFunction(() => bed.value === 1 && !document.querySelector('#duckBtn').disabled);
+  console.log('ok   Station ID, music duck and recovery, volume including ID');
+
+  await id.click();
+  await page.waitForFunction(() => bed.value < 0.2);
+  await page.evaluate(() => { window.previousSources = [...activeSources]; });
+  await stations.nth(1).click();
+  await page.waitForTimeout(150);
+  assert.ok(await page.evaluate(() => previousSources.every(source => !activeSources.has(source))),
+    'retuning must end old audio, including pending ID tones');
+  assert.equal(await page.evaluate(() => bed.value), 1);
+  assert.equal(await volume.inputValue(), '100');
+  await audible();
+  await id.click();
+  await page.waitForFunction(() => bed.value < 0.2);
+  await seek.fill('35');
+  assert.equal(await phrase.textContent(), 'hook');
+  assert.equal(await page.evaluate(() => bed.value), 1);
+  await id.click();
+  await page.waitForFunction(() => bed.value < 0.2);
   await page.click('#stopBtn');
-  await page.waitForTimeout(100);
-  const stoppedState = await page.evaluate(() => window.__airwavesDemo.isPlaying());
-  check('stop button stops playback', stoppedState === false);
-
-  check('no third-party audio file requests were made', await page.evaluate(() => {
-    return performance.getEntriesByType('resource').every((r) => !/\.(mp3|wav|ogg|m4a|flac)$/i.test(r.name));
-  }));
-
+  await silent();
+  assert.equal(await page.evaluate(() => activeSources.size), 0);
+  assert.equal(await seek.inputValue(), '0');
+  assert.equal(await phrase.textContent(), '—');
+  assert.equal(await page.evaluate(() => bars()), 0);
+  assert.equal(await page.evaluate(() => bed.value), 1);
   if (shots) await page.screenshot({ path: `${shots}/stopped.png` });
+  console.log('ok   station change, seek and stop during ID, silence and canvas reset');
 
+  await page.setViewportSize({ width: 320, height: 700 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(errors, []);
+  console.log('ok   narrow layout, no page/console errors, failed requests or audio downloads');
+} finally {
   await browser.close();
-
-  console.log(`\n${passed} passed, ${failed} failed`);
-  if (failed > 0) process.exit(1);
 }
-
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});

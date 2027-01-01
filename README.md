@@ -1,49 +1,63 @@
 # AvioWeave Airwaves
 
-<img src="icon.svg" width="72" height="72" alt="icon" align="right">
+<img src="icon.svg" width="72" height="72" alt="Airwaves" align="right">
 
-
-Music radio stations for the sim — the "what's playing" layer, separate from
-[Radio Chatter](https://github.com/avioweave/radio-chatter) (air traffic voice) and
-[Weather](https://github.com/avioweave/weather) (weather broadcasts). Part of the
-[AvioWeave](https://github.com/avioweave) family.
-
-## Vision
-First station concepts: an 80s hits station, a hold/lounge-jazz station, and an aerobics/workout station —
-each with a distinct look-and-feel and music that actually fits the format.
-
-The point isn't just playback: tools to divide a track into phrases (intro, verse, hook, outro) and to
-duck/interrupt the instrumental for a DJ voice-over or a station ID, the way real radio actually works.
-The more of that logic is visible and reusable — not just a hardcoded playlist — the more useful this
-becomes beyond AvioWeave itself (any sim or game wanting believable in-world radio).
-
-Needs real music content with clear licensing (royalty-free catalogs, CC-licensed tracks, or originals) before
-anything ships publicly — flag this before adding real audio files.
+Airwaves provides music radio for the [AvioWeave](https://github.com/avioweave) sim.
+[Radio Chatter](https://github.com/avioweave/radio-chatter) handles air traffic voice
+and [Weather](https://github.com/avioweave/weather) handles weather broadcasts.
 
 ## Demo
 
-**[Live demo →](https://avioweave.github.io/airwaves/)** — a working Web Audio API player covering the
-three station formats above, a live frequency visualizer, and a "Station ID" button that ducks the music
-bed for a DJ voice-over instead of cutting it dead, demonstrating the phrase (intro/verse/hook/outro) and
-duck/interrupt mechanics this repo is really about.
+[Open the live player](https://avioweave.github.io/airwaves/). Each station plays one
+repeating, synthesized loop. The format names describe the intended programming.
+There are no recorded hits, playlists or spoken announcements.
 
-Source: `src/` is the small Node-testable library (station catalog, phrase scheduling math, duck envelope
-math); `docs/` is the GitHub Pages demo, which vendors flat copies of those same modules (`docs/vendor/`)
-so the published site has no cross-boundary imports. Tests: `npm test` (pure logic, 20 cases) and
-`npm run test:browser` (headless Playwright against the live demo page, 11 checks: station switching,
-playback, the visualizer, duck/station-ID, no network audio requests).
+| Station | Format | BPM | Loop | What you'll hear |
+| --- | --- | ---: | ---: | --- |
+| Night Drive 88 | 80s Hits | 118 | 81.36 s | Syncopated sawtooth lead and bass |
+| Hold Pattern Lounge | Hold / Lounge Jazz | 84 | 80 s | Sustained sine tones with swung entries |
+| Pulse Aerobics | Aerobics / Workout | 140 | 61.71 s | Short offbeat square tones over a steady bass pulse |
 
-### Audio provenance
+- **Play** switches to **Pause** during playback. Play resumes from the paused position. **Stop** returns to the start.
+- Drag the **seek slider** to move within the loop, even while paused. The label tracks intro, verse, hook and outro. Playback wraps to the intro.
+- **Volume** controls both music and ID tones. Changing stations keeps the volume and cues the new intro. If playback was running, it continues on the new station.
+- **Station ID** plays six tones while the music dips to 12% of its usual gain and recovers. The effect lasts 2.2 seconds. It is available during playback, once per effect. Pausing, stopping, seeking or retuning cancels it.
+- The **frequency spectrum** shows the mixed output in the selected station's color. It clears on pause or stop.
 
-**Every sound in the demo is synthesized live** by the Web Audio API — oscillators (sine/square/sawtooth
-per station format) and a low-pass filter, scheduled note-by-note from the phrase/scale data in
-`src/stations.js` and `src/synth.js`. The "DJ voice-over" heard under the Station ID button is a short
-synthesized tone blip sequence, explicitly placeholder, not a speech recording.
+## Audio provenance
 
-No audio *files* (sampled, recorded, or third-party) are loaded, fetched, or shipped anywhere in this
-repo — checked by `test/public-files.test.mjs`, which fails the suite if any `.mp3/.wav/.ogg/.m4a/.flac`
-file or `decodeAudioData` call ever gets added. This keeps the "needs real music content with clear
-licensing" line above true going forward: nothing here claims to be anyone's real recording, because
-nothing here is a recording at all. When real royalty-free/CC/original tracks are sourced for a given
-station, their own license and attribution belong in a new `AUDIO_LICENSE_NOTES.md` in this repo —
-checked against the source's *own* license text, not inherited from another AvioWeave repo's claims.
+Web Audio oscillators generate all sounds in the browser. The music passes through
+a low-pass filter. The ID tones stand in for a future DJ voice-over. No audio files
+are included or downloaded. The station scales, rhythms and deterministic note
+generator are in [stations.js](src/stations.js) and [synth.js](src/synth.js).
+
+Before adding recordings, verify the rights to use and redistribute each track or
+voice clip. Record the source, license terms and required attribution in
+`AUDIO_LICENSE_NOTES.md` and update the audio asset tests as part of that review.
+See [AUDIT.md](AUDIT.md) for the live findings and remaining content needs.
+
+## Development
+
+The reusable library in `src/` exports the catalog, phrase plans, loop notes and
+ducking math. GitHub Pages serves `docs/` directly. After editing library modules
+used by the demo, run `cp src/{stations,synth,ducking}.js docs/vendor/` in Bash.
+The tests check that the copies match.
+
+Use Node.js 20 or later for the browser suite. Run the following from the repo root.
+
+```sh
+npm ci
+npm test
+npx playwright install chromium
+npm run test:browser
+```
+
+The browser command defaults to the live demo. It uses headless Chromium with
+native Web Audio and checks output samples, timing, controls, canvas pixels,
+errors and network requests. For local changes, serve the Pages directory with
+`python3 -m http.server 8000 --directory docs` and run the following in another
+terminal. Omit the final argument to skip saving screenshots.
+
+```sh
+npm run test:browser -- http://127.0.0.1:8000/ docs/screenshots
+```
